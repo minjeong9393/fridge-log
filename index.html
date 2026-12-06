@@ -228,11 +228,17 @@
     .toast {
       position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom));
       transform: translateX(-50%); background: var(--ink); color: #fff;
-      border: 2px solid #fff; padding: 8px 15px; border-radius: 999px;
+      border: 2px solid #fff; padding: 8px 14px; border-radius: 999px;
       font-size: 13px; font-weight: 800; opacity: 0; pointer-events: none;
       transition: opacity .18s ease; z-index: 60; white-space: nowrap;
+      display: inline-flex; align-items: center; gap: 10px;
     }
-    .toast.show { opacity: 1; }
+    .toast.show { opacity: 1; pointer-events: auto; }
+    .toast-undo {
+      border: 1.5px solid #fff; background: var(--accent); color: #fff;
+      border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 800;
+      cursor: pointer;
+    }
 
     @media (max-width: 520px) {
       .add-row-3 { grid-template-columns: 1fr; }
@@ -266,6 +272,7 @@
         <button class="chip-stat" data-filter="planned">📝 반찬 <span id="cntPlanned">0</span></button>
         <button class="chip-stat" data-filter="sauces">🧂 소스 <span id="cntSauces">0</span></button>
         <button class="chip-stat" data-filter="shopping">🛒 장보기 <span id="cntShopping">0</span></button>
+        <button class="chip-stat" data-filter="eaten">🍽️ 다 먹음 <span id="cntEaten">0</span></button>
       </div>
     </div>
     <div class="grass-strip"></div>
@@ -294,6 +301,11 @@
       </div>
 
       <div class="modal-section">
+        <strong>🗑️ 최근 삭제 항목 복원</strong>
+        <div id="trashList" class="list" style="margin-top:8px;"></div>
+      </div>
+
+      <div class="modal-section">
         <strong>백업 (JSON)</strong>
         <div class="btn-row">
           <button class="mini-btn" id="btnExport">JSON 내보내기</button>
@@ -310,10 +322,11 @@
     </div>
   </div>
 
-  <div class="toast" id="toast"></div>
+  <div class="toast" id="toast"><span id="toastMsg"></span><button class="toast-undo" id="toastUndo" style="display:none;">되돌리기</button></div>
 
   <script>
     var STORAGE_KEY = 'scmj_fridge_state_v1';
+    var TRASH_KEY = 'scmj_fridge_trash_v1';
     var ROOM_KEY = 'scmj_fridge_room_v1';
     var DB_URL = 'https://scmj-7f5e5-default-rtdb.asia-southeast1.firebasedatabase.app';
     var INVITE_BASE = 'https://minjeong9393.github.io/fridge-log/';
@@ -323,7 +336,9 @@
     var sync = { room: '', key: '', stream: 'off', es: null, timer: null };
     var applyingRemote = false;
 
-    var state = { dishes: [], planned: [], sauces: [], shopping: [], updatedAt: 0 };
+    var state = { dishes: [], planned: [], sauces: [], shopping: [], eaten: [], updatedAt: 0 };
+    var trash = [];
+    var undoTimer = null;
 
     function todayStr() {
       var d = new Date();
@@ -342,12 +357,79 @@
       return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
 
-    function toast(msg) {
+    function toast(msg, onUndo) {
       var el = document.getElementById('toast');
-      el.textContent = msg;
+      var msgEl = document.getElementById('toastMsg');
+      var undoBtn = document.getElementById('toastUndo');
+      msgEl.textContent = msg;
+      if (typeof onUndo === 'function') {
+        undoBtn.style.display = 'inline-block';
+        undoBtn.onclick = function () {
+          el.classList.remove('show');
+          clearTimeout(undoTimer);
+          onUndo();
+        };
+      } else {
+        undoBtn.style.display = 'none';
+        undoBtn.onclick = null;
+      }
       el.classList.add('show');
-      clearTimeout(toast._t);
-      toast._t = setTimeout(function () { el.classList.remove('show'); }, 2200);
+      clearTimeout(undoTimer);
+      undoTimer = setTimeout(function () { el.classList.remove('show'); }, onUndo ? 4500 : 2200);
+    }
+
+    function loadTrash() {
+      try {
+        var raw = localStorage.getItem(TRASH_KEY);
+        if (raw) {
+          var arr = JSON.parse(raw);
+          if (Array.isArray(arr)) trash = arr.slice(0, 15);
+        }
+      } catch (e) {}
+    }
+
+    function saveTrash() {
+      try { localStorage.setItem(TRASH_KEY, JSON.stringify(trash.slice(0, 15))); } catch (e) {}
+    }
+
+    function pushTrash(kind, item) {
+      trash.unshift({ kind: kind, item: item, deletedAt: Date.now() });
+      if (trash.length > 15) trash = trash.slice(0, 15);
+      saveTrash();
+    }
+
+    function restoreTrashAt(idx) {
+      var entry = trash[idx];
+      if (!entry) return;
+      if (entry.kind === 'dishes') state.dishes.unshift(entry.item);
+      else if (entry.kind === 'planned') state.planned.unshift(entry.item);
+      else if (entry.kind === 'sauces') state.sauces.unshift(entry.item);
+      else if (entry.kind === 'shopping') state.shopping.unshift(entry.item);
+      else if (entry.kind === 'eaten') state.eaten.unshift(entry.item);
+      trash.splice(idx, 1);
+      saveTrash();
+      touchAndSave();
+      renderTrash();
+      toast('복원했어요!');
+    }
+
+    function renderTrash() {
+      var box = document.getElementById('trashList');
+      if (!box) return;
+      if (!trash.length) {
+        box.innerHTML = '<div class="empty">최근 삭제한 항목이 없어요.</div>';
+        return;
+      }
+      var kindLabel = { dishes: '요리', planned: '반찬', sauces: '소스', shopping: '장보기' };
+      box.innerHTML = trash.map(function (t, i) {
+        return '<div class="item">' +
+          '<div class="item-body"><div class="item-name">' + esc(t.item.name) + ' <span class="badge b-loc">' + (kindLabel[t.kind] || '') + '</span></div></div>' +
+          '<button class="icon-btn move" data-restore-idx="' + i + '">살리기</button>' +
+        '</div>';
+      }).join('');
+      box.querySelectorAll('[data-restore-idx]').forEach(function (b) {
+        b.onclick = function () { restoreTrashAt(Number(b.getAttribute('data-restore-idx'))); };
+      });
     }
 
     function diffDays(dateStr) {
@@ -378,6 +460,7 @@
           state.planned = Array.isArray(parsed.planned) ? parsed.planned : [];
           state.sauces = Array.isArray(parsed.sauces) ? parsed.sauces : [];
           state.shopping = Array.isArray(parsed.shopping) ? parsed.shopping : [];
+          state.eaten = Array.isArray(parsed.eaten) ? parsed.eaten : [];
           state.updatedAt = parsed.updatedAt || 0;
         }
       } catch (e) {}
@@ -447,18 +530,20 @@
 
     function applyRemote(data) {
       if (!data || typeof data !== 'object') return;
-      var before = JSON.stringify([state.dishes, state.planned, state.sauces, state.shopping]);
+      var before = JSON.stringify([state.dishes, state.planned, state.sauces, state.shopping, state.eaten]);
       var nextDishes = Array.isArray(data.dishes) ? data.dishes : [];
       var nextPlanned = Array.isArray(data.planned) ? data.planned : [];
       var nextSauces = Array.isArray(data.sauces) ? data.sauces : [];
       var nextShopping = Array.isArray(data.shopping) ? data.shopping : [];
-      if (JSON.stringify([nextDishes, nextPlanned, nextSauces, nextShopping]) === before) return;
+      var nextEaten = Array.isArray(data.eaten) ? data.eaten : [];
+      if (JSON.stringify([nextDishes, nextPlanned, nextSauces, nextShopping, nextEaten]) === before) return;
       applyingRemote = true;
       try {
         state.dishes = nextDishes;
         state.planned = nextPlanned;
         state.sauces = nextSauces;
         state.shopping = nextShopping;
+        state.eaten = nextEaten;
         state.updatedAt = data.updatedAt || Date.now();
         saveLocal();
         render();
@@ -491,7 +576,7 @@
         fetch(DB_URL + '/rooms/' + sync.key + '/fridge.json')
           .then(function (res) { return res.json(); })
           .then(function (data) {
-            if (data && typeof data === 'object' && (data.dishes || data.planned || data.sauces || data.shopping)) applyRemote(data);
+            if (data && typeof data === 'object' && (data.dishes || data.planned || data.sauces || data.shopping || data.eaten)) applyRemote(data);
             else syncPush();
           }).catch(function () {});
       }
@@ -691,6 +776,7 @@
       document.getElementById('cntPlanned').textContent = state.planned.filter(function (x) { return !x.done; }).length;
       document.getElementById('cntSauces').textContent = state.sauces.length;
       document.getElementById('cntShopping').textContent = state.shopping.filter(function (x) { return !x.done; }).length;
+      document.getElementById('cntEaten').textContent = state.eaten.length;
 
       var grid = document.getElementById('boardGrid');
       var html = '';
@@ -698,9 +784,58 @@
       if (filterMode === 'all' || filterMode === 'planned') html += buildPlannedCard();
       if (filterMode === 'all' || filterMode === 'sauces') html += buildSaucesCard();
       if (filterMode === 'all' || filterMode === 'shopping') html += buildShoppingCard();
+      if (filterMode === 'all' || filterMode === 'eaten') html += buildEatenCard();
       grid.innerHTML = html;
 
       bindEvents(grid);
+    }
+
+    function buildEatenCard() {
+      var groups = {};
+      state.eaten.forEach(function (item) {
+        var ym = String(item.eatenDate || todayStr()).slice(0, 7);
+        if (!groups[ym]) groups[ym] = [];
+        groups[ym].push(item);
+      });
+      var months = Object.keys(groups).sort(function (a, b) { return b.localeCompare(a); });
+      var bodyHtml = '';
+      if (!months.length) {
+        bodyHtml = '<div class="empty">다 먹음 버튼을 누른 요리가 월별로 여기에 모여요.</div>';
+      } else {
+        months.forEach(function (ym) {
+          var parts = ym.split('-');
+          var title = parts.length === 2 ? (parts[0] + '년 ' + Number(parts[1]) + '월') : ym;
+          bodyHtml += '<div style="margin-top:8px;">' +
+            '<div style="font-size:13px;font-weight:900;color:var(--ink);margin-bottom:6px;display:flex;align-items:center;gap:6px;">' +
+              '<span>📅 ' + esc(title) + '</span><span class="count-pill">' + groups[ym].length + '</span>' +
+            '</div>' +
+            '<div class="list">' +
+            groups[ym].map(function (d) {
+              return '<div class="item">' +
+                '<div class="item-body">' +
+                  '<div class="item-name">' + esc(d.name) + '</div>' +
+                  '<div class="item-meta">' +
+                    '<span class="badge b-loc">' + esc(d.loc || '냉장') + '</span>' +
+                    '<span>만든 날 ' + esc(d.madeDate || '-') + '</span>' +
+                    '<span>· 다 먹은 날 ' + esc(d.eatenDate || '-') + '</span>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="item-actions">' +
+                  '<button class="icon-btn move" data-revive-eaten="' + d.id + '">살리기</button>' +
+                  '<button class="icon-btn del" data-purge-eaten="' + d.id + '">삭제</button>' +
+                '</div>' +
+              '</div>';
+            }).join('') +
+            '</div></div>';
+        });
+      }
+      return '<section class="card" style="' + (filterMode === 'all' ? 'grid-column: 1 / -1;' : '') + '">' +
+        '<div class="card-head">' +
+          '<h2 class="card-title">🍽️ 월별 다 먹은 요리 <span class="count-pill">' + state.eaten.length + '</span></h2>' +
+          '<span style="font-size:11.5px;color:var(--muted);font-weight:700;">실수 시 살리기 가능</span>' +
+        '</div>' +
+        bodyHtml +
+      '</section>';
     }
 
     function bindEvents(grid) {
@@ -715,8 +850,39 @@
       grid.querySelectorAll('[data-del-dish]').forEach(function (b) {
         b.onclick = function () {
           var id = b.getAttribute('data-del-dish');
+          var target = state.dishes.find(function (x) { return x.id === id; });
+          if (!target) return;
           state.dishes = state.dishes.filter(function (x) { return x.id !== id; });
-          touchAndSave(); toast('다 먹은 요리를 비웠어요');
+          var eatenEntry = Object.assign({}, target, { eatenDate: todayStr() });
+          state.eaten.unshift(eatenEntry);
+          touchAndSave();
+          toast('"' + target.name + '" 다 먹음 기록에 옮겼어요', function () {
+            state.eaten = state.eaten.filter(function (x) { return x.id !== eatenEntry.id; });
+            state.dishes.unshift(target);
+            touchAndSave();
+          });
+        };
+      });
+      grid.querySelectorAll('[data-revive-eaten]').forEach(function (b) {
+        b.onclick = function () {
+          var id = b.getAttribute('data-revive-eaten');
+          var t = state.eaten.find(function (x) { return x.id === id; });
+          if (!t) return;
+          state.eaten = state.eaten.filter(function (x) { return x.id !== id; });
+          state.dishes.unshift({ id: t.id, name: t.name, madeDate: t.madeDate, loc: t.loc || '냉장', memo: t.memo || '' });
+          touchAndSave();
+          toast('"' + t.name + '" 냉장고로 살렸어요!');
+        };
+      });
+      grid.querySelectorAll('[data-purge-eaten]').forEach(function (b) {
+        b.onclick = function () {
+          var id = b.getAttribute('data-purge-eaten');
+          var t = state.eaten.find(function (x) { return x.id === id; });
+          if (!t) return;
+          state.eaten = state.eaten.filter(function (x) { return x.id !== id; });
+          pushTrash('eaten', t);
+          touchAndSave();
+          toast('기록에서 지웠어요', function () { restoreTrashAt(0); });
         };
       });
 
@@ -750,8 +916,12 @@
       grid.querySelectorAll('[data-del-plan]').forEach(function (b) {
         b.onclick = function () {
           var id = b.getAttribute('data-del-plan');
+          var target = state.planned.find(function (x) { return x.id === id; });
+          if (!target) return;
           state.planned = state.planned.filter(function (x) { return x.id !== id; });
+          pushTrash('planned', target);
           touchAndSave();
+          toast('"' + target.name + '" 삭제했어요', function () { restoreTrashAt(0); });
         };
       });
 
@@ -780,8 +950,12 @@
       grid.querySelectorAll('[data-del-sauce]').forEach(function (b) {
         b.onclick = function () {
           var id = b.getAttribute('data-del-sauce');
+          var target = state.sauces.find(function (x) { return x.id === id; });
+          if (!target) return;
           state.sauces = state.sauces.filter(function (x) { return x.id !== id; });
+          pushTrash('sauces', target);
           touchAndSave();
+          toast('"' + target.name + '" 삭제했어요', function () { restoreTrashAt(0); });
         };
       });
 
@@ -805,8 +979,12 @@
       grid.querySelectorAll('[data-del-shop]').forEach(function (b) {
         b.onclick = function () {
           var id = b.getAttribute('data-del-shop');
+          var target = state.shopping.find(function (x) { return x.id === id; });
+          if (!target) return;
           state.shopping = state.shopping.filter(function (x) { return x.id !== id; });
+          pushTrash('shopping', target);
           touchAndSave();
+          toast('"' + target.name + '" 삭제했어요', function () { restoreTrashAt(0); });
         };
       });
     }
@@ -859,7 +1037,7 @@
     });
 
     var modal = document.getElementById('syncModal');
-    document.getElementById('btnSync').onclick = function () { modal.classList.add('open'); };
+    document.getElementById('btnSync').onclick = function () { renderTrash(); modal.classList.add('open'); };
     document.getElementById('btnCloseModal').onclick = function () { modal.classList.remove('open'); };
     modal.onclick = function (e) { if (e.target === modal) modal.classList.remove('open'); };
 
@@ -900,6 +1078,7 @@
             state.planned = Array.isArray(parsed.planned) ? parsed.planned : [];
             state.sauces = Array.isArray(parsed.sauces) ? parsed.sauces : [];
             state.shopping = Array.isArray(parsed.shopping) ? parsed.shopping : [];
+            state.eaten = Array.isArray(parsed.eaten) ? parsed.eaten : [];
             touchAndSave(); toast('백업을 불러왔어요!');
           }
         } catch (err) { toast('올바른 JSON 파일이 아니에요'); }
@@ -909,6 +1088,7 @@
 
     document.getElementById('todayLabel').textContent = formatTodayKorean() + ' · 우리집 냉장고';
     loadLocal();
+    loadTrash();
     var hashMatch = location.hash.match(/room=([^&]+)/);
     var savedRoom = hashMatch ? decodeURIComponent(hashMatch[1]) : (localStorage.getItem(ROOM_KEY) || '');
     if (savedRoom) connectRoom(savedRoom, true);
