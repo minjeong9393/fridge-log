@@ -1,4 +1,4 @@
-var CACHE = 'fridge-log-v1';
+var CACHE = 'fridge-log-v2';
 var ASSETS = ['./', './index.html', './manifest.json', './favicon.ico', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', function (e) {
